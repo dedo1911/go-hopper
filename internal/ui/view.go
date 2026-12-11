@@ -76,41 +76,50 @@ func (m *Model) sidebarLines(w, h int) []string {
 	}
 	for i := m.offset; i < len(m.visible) && i < m.offset+listH; i++ {
 		h := m.hosts[m.visible[i]]
-		alias := h.Alias()
+		shared := m.isShared(h)
+		label := m.listLabel(h)
 		dot := "  "
-		if open[alias] > 0 {
+		if !shared && open[h.Alias()] > 0 {
 			dot = styleOK.Render("● ")
 		}
-		detail := h.Get("HostName")
-		if u := h.Get("User"); u != "" {
-			detail = u + "@" + detail
+		detail := m.hostDetail(h)
+		if m.prefs.HideDetails {
+			detail = ""
 		}
-		if detail == "" || detail == h.Get("User")+"@" {
-			if pj := h.Get("ProxyJump"); pj != "" {
-				detail = "via " + pj
-			} else if h.Get("ProxyCommand") != "" {
-				detail = "proxycommand"
-			}
+		text := label
+		if rest := inner - 2 - ansi.StringWidth(label) - 1; rest > 3 && detail != "" {
+			text += " " + ansi.Truncate(detail, rest, "…")
 		}
 		if i == m.cursor {
 			st := styleSelected
 			if m.focus == focusSidebar {
 				st = styleSelFocus
 			}
-			text := alias
-			if rest := inner - 2 - ansi.StringWidth(alias) - 1; rest > 3 && detail != "" {
-				text += " " + ansi.Truncate(detail, rest, "…")
+			if shared {
+				st = st.Faint(true)
 			}
 			lines = append(lines, dot+st.Render(fit(text, inner-2)))
 			continue
 		}
-		line := alias
-		if rest := inner - 2 - ansi.StringWidth(alias) - 1; rest > 3 && detail != "" {
-			line += " " + styleDim.Render(ansi.Truncate(detail, rest, "…"))
+		if shared {
+			lines = append(lines, dot+styleShared.Render(text))
+			continue
+		}
+		line := label
+		if detail != "" && len(text) > len(label) {
+			line += " " + styleDim.Render(strings.TrimPrefix(text, label+" "))
 		}
 		lines = append(lines, dot+line)
 	}
 	return lines
+}
+
+func (m *Model) sidebarTitle() string {
+	t := fmt.Sprintf("Servers %d", len(m.hosts))
+	if m.prefs.SortAZ {
+		t += " · A–Z"
+	}
+	return t
 }
 
 func (m *Model) tabBar(x0, w int) string {
@@ -172,6 +181,8 @@ func helpLines() []string {
 		styleAccent.Render("In the server list"),
 		k("↑↓  j k", "move"),
 		k("/", "filter (esc clears)"),
+		k("s", "sort: file order ↔ A–Z (saved)"),
+		k("v", "show/hide user@host details (saved)"),
 		k("enter", "connect (or jump to its open tab)"),
 		k("c", "always open a new connection"),
 		k("e  n  d", "edit / new / delete host"),
@@ -232,7 +243,7 @@ func (m *Model) statusBar() string {
 		hints = [][2]string{{PrefixKey, "commands"}, {PrefixKey + " s", "servers"}, {"alt+1…9", "tabs"}, {PrefixKey + " ?", "help"}}
 	default:
 		mode = styleMode.Render("SERVERS")
-		hints = [][2]string{{"enter", "connect"}, {"/", "filter"}, {"e", "edit"}, {"n", "new"}, {"d", "delete"}, {"tab", "terminal"}, {"?", "help"}}
+		hints = [][2]string{{"enter", "connect"}, {"/", "filter"}, {"s", "sort"}, {"e", "edit"}, {"n", "new"}, {"d", "delete"}, {"tab", "terminal"}, {"?", "help"}}
 	}
 	left := mode + " "
 	if m.confirm != nil {
@@ -273,7 +284,7 @@ func (m *Model) View() string {
 
 	var left []string
 	if sw > 0 {
-		left = box(m.sidebarLines(sw, bodyH), sw, bodyH, fmt.Sprintf("Servers %d", len(m.hosts)), m.focus == focusSidebar)
+		left = box(m.sidebarLines(sw, bodyH), sw, bodyH, m.sidebarTitle(), m.focus == focusSidebar)
 	}
 
 	right := make([]string, 0, bodyH)

@@ -112,6 +112,8 @@ from a terminal, press the prefix **`ctrl+g`** and then a key.
 |------------------|----------------------------------------|
 | `↑↓` `j` `k`     | move                                   |
 | `/`              | filter (`esc` clears)                  |
+| `s`              | sort: file order ↔ A–Z (remembered)    |
+| `v`              | show / hide user@host details (remembered) |
 | `enter`          | connect, or jump to its open tab       |
 | `c`              | always open a new connection           |
 | `e` `n` `d`      | edit / new / delete host               |
@@ -151,6 +153,33 @@ French and similar layouts:
 
 The `ctrl+g` prefix (`ctrl+g 1…9`, `ctrl+g n/p`, …) works in every terminal
 without configuration.
+
+### Settings
+
+hopper keeps its own preferences (list sorting, hidden details) in
+`~/.config/hopper/settings.json` (or `$XDG_CONFIG_HOME/hopper/`). They are
+changed from the server list with `s` and `v`; your ssh config is never used
+for them.
+
+### Shared settings blocks
+
+A `Host` block without a `HostName` is usually a set of options shared by
+several aliases:
+
+```
+Host web-1 web-2
+    User deploy
+    Port 2222
+
+Host web-1
+    HostName 10.0.0.1
+```
+
+Such blocks are listed greyed out with all their names, and can be edited
+with `e`. The other entries show the values ssh will actually use, inherited
+ones included. In the editor, empty fields show the inherited value as a hint,
+and a ⚠ marks options that ssh would ignore because an earlier block already
+sets them (ssh keeps the first value it finds).
 
 ### Changed host keys
 

@@ -4,12 +4,14 @@ package ui
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/dedo1911/go-hopper/internal/settings"
 	"github.com/dedo1911/go-hopper/internal/sshconfig"
 	"github.com/dedo1911/go-hopper/internal/term"
 )
@@ -43,6 +45,8 @@ type Model struct {
 
 	filter    textinput.Model
 	filtering bool
+	prefs     settings.Settings // persisted UI preferences
+	prefsPath string
 	visible   []int // indexes into hosts matching the filter
 	cursor    int
 	offset    int
@@ -93,10 +97,25 @@ func New(cfgPath string, custom, mouse bool) (*Model, error) {
 	ti.PromptStyle = styleAccent
 	ti.PlaceholderStyle = styleDim
 	m.filter = ti
+	if p, err := settings.Path(); err == nil {
+		m.prefsPath = p
+		m.prefs, _ = settings.Load(p) // a broken file just means defaults
+	}
 	if err := m.reload(""); err != nil {
 		return nil, err
 	}
 	return m, nil
+}
+
+// savePrefs persists the UI preferences, reporting failures in the status.
+func (m *Model) savePrefs(ok string) tea.Cmd {
+	if m.prefsPath == "" {
+		return m.setStatus(ok, false)
+	}
+	if err := settings.Save(m.prefsPath, m.prefs); err != nil {
+		return m.setStatus("cannot save settings: "+err.Error(), true)
+	}
+	return m.setStatus(ok, false)
 }
 
 func (m *Model) reload(selectAlias string) error {
@@ -121,7 +140,7 @@ func (m *Model) applyFilter() {
 	terms := strings.Fields(strings.ToLower(m.filter.Value()))
 	m.visible = m.visible[:0]
 	for i, h := range m.hosts {
-		hay := strings.ToLower(strings.Join(h.Patterns, " ") + " " + h.Get("HostName") + " " + h.Get("User"))
+		hay := strings.ToLower(strings.Join(h.Patterns, " ") + " " + m.hostDetail(h))
 		ok := true
 		for _, t := range terms {
 			if !strings.Contains(hay, t) {
@@ -133,9 +152,71 @@ func (m *Model) applyFilter() {
 			m.visible = append(m.visible, i)
 		}
 	}
+	if m.prefs.SortAZ {
+		sort.SliceStable(m.visible, func(a, b int) bool {
+			la := strings.ToLower(m.listLabel(m.hosts[m.visible[a]]))
+			lb := strings.ToLower(m.listLabel(m.hosts[m.visible[b]]))
+			return la < lb
+		})
+	}
 	if m.cursor >= len(m.visible) {
 		m.cursor = max(len(m.visible)-1, 0)
 	}
+}
+
+// isShared reports whether h is a settings block without its own HostName
+// (e.g. "Host a b c" holding User/Port shared by the a, b and c blocks).
+// Such blocks are listed greyed out.
+func (m *Model) isShared(h *sshconfig.Host) bool {
+	return !h.HasHostName()
+}
+
+// listLabel is the name shown in the server list.
+func (m *Model) listLabel(h *sshconfig.Host) string {
+	if m.isShared(h) {
+		return strings.Join(h.Patterns, " ")
+	}
+	return h.Alias()
+}
+
+// hostDetail is the dim text after the name: the effective user@host:port
+// ssh would use, including values inherited from other blocks.
+func (m *Model) hostDetail(h *sshconfig.Host) string {
+	if m.isShared(h) && len(h.Patterns) > 1 {
+		return "shared settings"
+	}
+	alias := h.Alias()
+	host := m.cfg.EffectiveValue(alias, "HostName")
+	if host == "" && m.isShared(h) {
+		return "shared settings"
+	}
+	d := host
+	if u := m.cfg.EffectiveValue(alias, "User"); u != "" {
+		d = u + "@" + d
+	}
+	if p := m.cfg.EffectiveValue(alias, "Port"); p != "" && p != "22" {
+		d += ":" + p
+	}
+	if pj := m.cfg.EffectiveValue(alias, "ProxyJump"); pj != "" && !strings.EqualFold(pj, "none") {
+		d += " via " + pj
+	} else if pc := m.cfg.EffectiveValue(alias, "ProxyCommand"); pc != "" && !strings.EqualFold(pc, "none") {
+		d += " via proxy"
+	}
+	return d
+}
+
+// connectable says whether selecting h should open a connection. A shared
+// settings block is not a server of its own when its aliases are defined by
+// other blocks, or when it names several aliases.
+func (m *Model) connectable(h *sshconfig.Host) (bool, string) {
+	if !m.isShared(h) {
+		return true, ""
+	}
+	if len(h.Patterns) > 1 || m.cfg.Defined(h.Alias(), h) {
+		return false, "shared settings for " + strings.Join(h.Patterns, ", ") +
+			": connect from their own entries (e edits this block)"
+	}
+	return true, "" // a lone alias without HostName: ssh resolves the name itself
 }
 
 func (m *Model) selectedHost() *sshconfig.Host {
@@ -207,6 +288,9 @@ func (m *Model) connect(h *sshconfig.Host) tea.Cmd {
 	if h == nil {
 		return nil
 	}
+	if ok, why := m.connectable(h); !ok {
+		return m.setStatus(why, false)
+	}
 	cols, rows := m.termSize()
 	m.nextID++
 	s, err := term.New(m.nextID, h.Alias(), m.sshF, cols, rows, m.notify)
@@ -222,6 +306,9 @@ func (m *Model) connect(h *sshconfig.Host) tea.Cmd {
 func (m *Model) switchOrConnect(h *sshconfig.Host) tea.Cmd {
 	if h == nil {
 		return nil
+	}
+	if ok, why := m.connectable(h); !ok {
+		return m.setStatus(why, false)
 	}
 	for i, s := range m.sessions {
 		if s.Alias == h.Alias() {
@@ -290,7 +377,7 @@ func (m *Model) quit() tea.Cmd {
 }
 
 func (m *Model) openForm(h *sshconfig.Host) {
-	m.form = newForm(h)
+	m.form = newForm(m.cfg, h)
 	m.prevFocus = m.focus
 	m.focus = focusForm
 }
@@ -673,6 +760,26 @@ func (m *Model) handleSidebarKey(k tea.KeyMsg) tea.Cmd {
 	case "/":
 		m.filtering = true
 		return m.filter.Focus()
+	case "s":
+		// toggle file order / A-Z, keeping the selected host selected
+		sel := m.selectedHost()
+		m.prefs.SortAZ = !m.prefs.SortAZ
+		m.applyFilter()
+		for i, hi := range m.visible {
+			if sel != nil && m.hosts[hi].Same(sel) {
+				m.cursor = i
+			}
+		}
+		if m.prefs.SortAZ {
+			return m.savePrefs("sorted A–Z")
+		}
+		return m.savePrefs("file order")
+	case "v":
+		m.prefs.HideDetails = !m.prefs.HideDetails
+		if m.prefs.HideDetails {
+			return m.savePrefs("host details hidden")
+		}
+		return m.savePrefs("host details shown")
 	case "enter":
 		return m.switchOrConnect(m.selectedHost())
 	case "c":

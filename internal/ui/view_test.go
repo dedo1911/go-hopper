@@ -24,6 +24,7 @@ Host *
 
 func testModel(t *testing.T) (*Model, string) {
 	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // never touch the real settings
 	p := filepath.Join(t.TempDir(), "config")
 	if err := os.WriteFile(p, []byte(testConfig), 0o600); err != nil {
 		t.Fatal(err)

@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/dedo1911/go-hopper/internal/sshconfig"
 )
@@ -50,6 +51,9 @@ type formField struct {
 	help  string
 	multi bool
 	input textinput.Model
+	// shadow is set when ssh ignores this option for the host because an
+	// earlier block already sets it (first value wins).
+	shadow string
 }
 
 type form struct {
@@ -71,8 +75,24 @@ func newInput(value, placeholder string) textinput.Model {
 	return ti
 }
 
-func newForm(h *sshconfig.Host) *form {
+func newForm(cfg *sshconfig.Config, h *sshconfig.Host) *form {
 	f := &form{host: h}
+	// For an empty field, show what ssh would use anyway (inherited from a
+	// shared block, Host * or global options) as the placeholder.
+	hint := func(key, placeholder string) string {
+		if h == nil || cfg == nil {
+			return placeholder
+		}
+		in, ok := cfg.Effective(h.Alias(), key, h)
+		if !ok {
+			return placeholder
+		}
+		from := "global"
+		if in.From != nil {
+			from = "Host " + strings.Join(in.From.Patterns, " ")
+		}
+		return "↳ " + in.Value + "  (" + from + ")"
+	}
 	get := func(key string) string {
 		if h == nil {
 			return ""
@@ -95,7 +115,7 @@ func newForm(h *sshconfig.Host) *form {
 		known[strings.ToLower(o.key)] = true
 		f.fields = append(f.fields, formField{
 			key: o.key, help: o.help, multi: sshconfig.IsMultiValued(o.key),
-			input: newInput(get(o.key), o.placeholder),
+			input: newInput(get(o.key), hint(o.key, o.placeholder)),
 		})
 	}
 	if h != nil {
@@ -115,6 +135,22 @@ func newForm(h *sshconfig.Host) *form {
 		key: newOptKey, help: "Add another option: \"Key value\", e.g. AddKeysToAgent yes",
 		input: newInput("", "Key value"),
 	})
+	if h != nil && cfg != nil {
+		for i := range f.fields {
+			fl := &f.fields[i]
+			if fl.key == "Host" || fl.key == newOptKey {
+				continue
+			}
+			if in, ok := cfg.ShadowedBy(h, fl.key); ok {
+				from := "a global option"
+				if in.From != nil {
+					from = "Host " + strings.Join(in.From.Patterns, " ")
+				}
+				fl.shadow = fmt.Sprintf("ssh ignores this value: %s, earlier in the file, already sets %s %s (first value wins)",
+					from, fl.key, in.Value)
+			}
+		}
+	}
 	f.fields[0].input.Focus()
 	return f
 }
@@ -171,9 +207,13 @@ func (f *form) result(cfg *sshconfig.Config) ([]string, []sshconfig.Option, erro
 	if len(patterns) == 0 {
 		return nil, nil, fmt.Errorf("the Host field is required")
 	}
-	for _, p := range patterns {
-		if !strings.ContainsAny(p, "*?!") && cfg.HasAlias(p, f.host) {
-			return nil, nil, fmt.Errorf("a host named %q already exists", p)
+	// The same alias may legitimately appear in several blocks (shared
+	// settings + its own block), so only new hosts are checked.
+	if f.host == nil {
+		for _, p := range patterns {
+			if !strings.ContainsAny(p, "*?!") && cfg.HasAlias(p, nil) {
+				return nil, nil, fmt.Errorf("a host named %q already exists (edit it instead)", p)
+			}
 		}
 	}
 	var opts []sshconfig.Option
@@ -216,7 +256,8 @@ func (f *form) view(width, height int, file string) []string {
 	var lines []string
 	lines = append(lines, styleDim.Render("file: "+file), "")
 
-	listH := max(height-6, 1)
+	// header (2) + fields + blank + hint (2 lines) + blank + keys
+	listH := max(height-7, 1)
 	f.listH = listH
 	if f.focus < f.offset {
 		f.offset = f.focus
@@ -233,6 +274,9 @@ func (f *form) view(width, height int, file string) []string {
 		}
 		marker := "  "
 		ls := styleLabel
+		if fl.shadow != "" && strings.TrimSpace(fl.input.Value()) != "" {
+			label = "⚠ " + label
+		}
 		if i == f.focus {
 			marker = styleAccent.Render("▸ ")
 			ls = styleLabelFocus
@@ -243,10 +287,22 @@ func (f *form) view(width, height int, file string) []string {
 		lines = append(lines, "")
 	}
 	lines = append(lines, "")
-	if f.err != "" {
-		lines = append(lines, styleErr.Render("✗ "+f.err))
-	} else {
-		lines = append(lines, styleDim.Render(f.fields[f.focus].help))
+	cur := f.fields[f.focus]
+	hint, st := cur.help, styleDim
+	switch {
+	case f.err != "":
+		hint, st = "✗ "+f.err, styleErr
+	case cur.shadow != "" && strings.TrimSpace(cur.input.Value()) != "":
+		hint, st = "⚠ "+cur.shadow, lipgloss.NewStyle().Foreground(colWarn)
+	}
+	// up to two lines, word-wrapped to the panel width
+	wrapped := strings.Split(ansi.Wordwrap(hint, max(width, 10), " "), "\n")
+	for i := range 2 {
+		l := ""
+		if i < len(wrapped) {
+			l = st.Render(wrapped[i])
+		}
+		lines = append(lines, l)
 	}
 	lines = append(lines, "",
 		styleKey.Render("tab/↑↓")+styleDim.Render(" field  ")+

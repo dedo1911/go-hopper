@@ -12,6 +12,7 @@ var (
 
 	styleAccent     = lipgloss.NewStyle().Foreground(colAccent)
 	styleDim        = lipgloss.NewStyle().Foreground(colDim)
+	styleShared     = lipgloss.NewStyle().Foreground(lipgloss.Color("240")).Italic(true)
 	styleTitle      = lipgloss.NewStyle().Foreground(colAccent).Bold(true)
 	styleErr        = lipgloss.NewStyle().Foreground(colErr)
 	styleOK         = lipgloss.NewStyle().Foreground(colOK)
