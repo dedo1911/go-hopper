@@ -138,9 +138,19 @@ Options that can repeat (`IdentityFile`, `LocalForward`, `RemoteForward`,
 `DynamicForward`, `SendEnv`, …) are edited as a comma-separated list. Values
 are written exactly as typed, so `ProxyCommand ssh -W %h:%p bastion` stays as is.
 
-`alt` shortcuts need your terminal to send Option/Alt as Meta (iTerm2: *Profiles
-→ Keys → Left Option key: Esc+*; Ghostty: `macos-option-as-alt = true`). The
-`ctrl+g` prefix always works.
+`alt` shortcuts need your terminal to send Option as Alt. By default macOS
+terminals use Option to type special characters (`option+1` gives `¡` on a US
+layout), so hopper never sees `alt+1`. Make only the **left** Option act as Alt,
+so the right one still types characters such as `@ # [ ]` on Italian, German,
+French and similar layouts:
+
+- Ghostty: `macos-option-as-alt = left`
+- iTerm2: *Settings → Profiles → Keys → Left Option key: Esc+*
+- Terminal.app: *Settings → Profiles → Keyboard → Use Option as Meta key*
+  (applies to both Option keys)
+
+The `ctrl+g` prefix (`ctrl+g 1…9`, `ctrl+g n/p`, …) works in every terminal
+without configuration.
 
 ### Changed host keys
 
