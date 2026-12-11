@@ -54,8 +54,12 @@ With Homebrew (macOS):
 
 ```bash
 brew tap dedo1911/go-hopper https://github.com/dedo1911/go-hopper
-brew install hopper
+brew install dedo1911/go-hopper/hopper
 ```
+
+Use the full name the first time: Homebrew 7 does not load casks from
+third-party taps by their short name until they are trusted, and installing by
+full name trusts it. Afterwards `brew upgrade hopper` keeps it up to date.
 
 With Go:
 

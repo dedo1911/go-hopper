@@ -39,7 +39,7 @@ homebrew_casks:
     # The tap lives in this same repository (Casks/), so the release job can
     # publish it with its own GITHUB_TOKEN:
     #   brew tap dedo1911/go-hopper https://github.com/dedo1911/go-hopper
-    #   brew install hopper
+    #   brew install dedo1911/go-hopper/hopper   (full name: trusts the cask)
     repository:
       owner: dedo1911
       name: go-hopper
