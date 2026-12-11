@@ -1,0 +1,685 @@
+// Package ui is the Bubble Tea application: a filterable server list on the
+// left, tabs with live ssh terminals on the right.
+package ui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/textinput"
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/dedo1911/go-hopper/internal/sshconfig"
+	"github.com/dedo1911/go-hopper/internal/term"
+)
+
+type focusArea int
+
+const (
+	focusSidebar focusArea = iota
+	focusTerm
+	focusForm
+)
+
+// PrefixKey is the key that, pressed in a terminal, introduces a hopper
+// command instead of being sent to ssh.
+const PrefixKey = "ctrl+g"
+
+type outputMsg struct{}
+type clearStatusMsg struct{ seq int }
+
+type confirm struct {
+	msg    string
+	action func(m *Model) tea.Cmd
+}
+
+// Model is the root Bubble Tea model.
+type Model struct {
+	cfgPath string // file read and edited
+	sshF    string // passed to ssh -F ("" = ssh default lookup)
+	cfg     *sshconfig.Config
+	hosts   []*sshconfig.Host
+
+	filter    textinput.Model
+	filtering bool
+	visible   []int // indexes into hosts matching the filter
+	cursor    int
+	offset    int
+
+	sessions []*term.Session
+	active   int
+	nextID   int
+	notify   chan int
+
+	focus       focusArea
+	prevFocus   focusArea
+	prefix      bool
+	scrolling   bool // browsing the active session's history
+	scrollSess  *term.Session
+	showSidebar bool
+	showHelp    bool
+	form        *form
+	confirm     *confirm
+
+	status    string
+	statusErr bool
+	statusSeq int
+
+	w, h int
+
+	mouse     bool     // mouse reporting enabled
+	tabX      [][2]int // screen columns of each tab label, from the last View
+	lastClick time.Time
+	lastIdx   int
+	mouseBtn  bool // a button is held over the terminal (drag forwarding)
+}
+
+// New builds the model. cfgPath is the config to edit; custom tells whether
+// it was given explicitly (then ssh is run with -F cfgPath).
+func New(cfgPath string, custom, mouse bool) (*Model, error) {
+	m := &Model{
+		mouse:       mouse,
+		cfgPath:     cfgPath,
+		notify:      make(chan int, 1),
+		showSidebar: true,
+	}
+	if custom {
+		m.sshF = cfgPath
+	}
+	ti := textinput.New()
+	ti.Prompt = "/ "
+	ti.Placeholder = "filter servers"
+	ti.PromptStyle = styleAccent
+	ti.PlaceholderStyle = styleDim
+	m.filter = ti
+	if err := m.reload(""); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func (m *Model) reload(selectAlias string) error {
+	cfg, err := sshconfig.Load(m.cfgPath)
+	if err != nil {
+		return err
+	}
+	m.cfg = cfg
+	m.hosts = cfg.Hosts()
+	m.applyFilter()
+	if selectAlias != "" {
+		for i, hi := range m.visible {
+			if m.hosts[hi].Alias() == selectAlias {
+				m.cursor = i
+			}
+		}
+	}
+	return nil
+}
+
+func (m *Model) applyFilter() {
+	terms := strings.Fields(strings.ToLower(m.filter.Value()))
+	m.visible = m.visible[:0]
+	for i, h := range m.hosts {
+		hay := strings.ToLower(strings.Join(h.Patterns, " ") + " " + h.Get("HostName") + " " + h.Get("User"))
+		ok := true
+		for _, t := range terms {
+			if !strings.Contains(hay, t) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			m.visible = append(m.visible, i)
+		}
+	}
+	if m.cursor >= len(m.visible) {
+		m.cursor = max(len(m.visible)-1, 0)
+	}
+}
+
+func (m *Model) selectedHost() *sshconfig.Host {
+	if m.cursor < 0 || m.cursor >= len(m.visible) {
+		return nil
+	}
+	return m.hosts[m.visible[m.cursor]]
+}
+
+func (m *Model) hostByAlias(alias string) *sshconfig.Host {
+	for _, h := range m.hosts {
+		if h.Alias() == alias {
+			return h
+		}
+	}
+	return nil
+}
+
+func (m *Model) activeSession() *term.Session {
+	if m.active < 0 || m.active >= len(m.sessions) {
+		return nil
+	}
+	return m.sessions[m.active]
+}
+
+func waitOutput(ch chan int) tea.Cmd {
+	return func() tea.Msg {
+		<-ch
+		return outputMsg{}
+	}
+}
+
+func (m *Model) setStatus(msg string, isErr bool) tea.Cmd {
+	m.status, m.statusErr = msg, isErr
+	m.statusSeq++
+	seq := m.statusSeq
+	return tea.Tick(4*time.Second, func(time.Time) tea.Msg { return clearStatusMsg{seq} })
+}
+
+// Init implements tea.Model.
+func (m *Model) Init() tea.Cmd {
+	return waitOutput(m.notify)
+}
+
+// ---- layout ---------------------------------------------------------------
+
+func (m *Model) sidebarWidth() int {
+	if !m.showSidebar {
+		return 0
+	}
+	return min(34, max(m.w/3, 20))
+}
+
+// termSize is the inner size of the terminal panel.
+func (m *Model) termSize() (int, int) {
+	return max(m.w-m.sidebarWidth()-2, 10), max(m.h-4, 3)
+}
+
+func (m *Model) resizeAll() {
+	cols, rows := m.termSize()
+	for _, s := range m.sessions {
+		s.Resize(cols, rows)
+	}
+}
+
+// ---- actions --------------------------------------------------------------
+
+func (m *Model) connect(h *sshconfig.Host) tea.Cmd {
+	if h == nil {
+		return nil
+	}
+	cols, rows := m.termSize()
+	m.nextID++
+	s, err := term.New(m.nextID, h.Alias(), m.sshF, cols, rows, m.notify)
+	if err != nil {
+		return m.setStatus("cannot start ssh: "+err.Error(), true)
+	}
+	m.sessions = append(m.sessions, s)
+	m.active = len(m.sessions) - 1
+	m.focus = focusTerm
+	return nil
+}
+
+func (m *Model) switchOrConnect(h *sshconfig.Host) tea.Cmd {
+	if h == nil {
+		return nil
+	}
+	for i, s := range m.sessions {
+		if s.Alias == h.Alias() {
+			m.active = i
+			m.focus = focusTerm
+			return nil
+		}
+	}
+	return m.connect(h)
+}
+
+func (m *Model) selectTab(i int) {
+	if i >= 0 && i < len(m.sessions) {
+		m.active = i
+	}
+}
+
+func (m *Model) moveTab(delta int) {
+	if n := len(m.sessions); n > 0 {
+		m.active = ((m.active+delta)%n + n) % n
+	}
+}
+
+func (m *Model) closeActive() {
+	s := m.activeSession()
+	if s == nil {
+		return
+	}
+	s.Close()
+	m.sessions = append(m.sessions[:m.active], m.sessions[m.active+1:]...)
+	if m.active >= len(m.sessions) {
+		m.active = len(m.sessions) - 1
+	}
+	if len(m.sessions) == 0 {
+		m.focus = focusSidebar
+		m.showSidebar = true
+		m.resizeAll()
+	}
+}
+
+func (m *Model) runningSessions() int {
+	n := 0
+	for _, s := range m.sessions {
+		if dead, _ := s.Exited(); !dead {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Model) quit() tea.Cmd {
+	doQuit := func(m *Model) tea.Cmd {
+		for _, s := range m.sessions {
+			s.Close()
+		}
+		return tea.Quit
+	}
+	if n := m.runningSessions(); n > 0 {
+		m.confirm = &confirm{
+			msg:    fmt.Sprintf("%d %s still open. Quit? (y/N)", n, map[bool]string{true: "connection", false: "connections"}[n == 1]),
+			action: doQuit,
+		}
+		return nil
+	}
+	return doQuit(m)
+}
+
+func (m *Model) openForm(h *sshconfig.Host) {
+	m.form = newForm(h)
+	m.prevFocus = m.focus
+	m.focus = focusForm
+}
+
+func (m *Model) saveForm() tea.Cmd {
+	patterns, opts, err := m.form.result(m.cfg)
+	if err != nil {
+		m.form.err = err.Error()
+		return nil
+	}
+	if m.form.host == nil {
+		err = m.cfg.Add(patterns, opts)
+	} else {
+		err = m.cfg.Update(m.form.host, patterns, opts)
+	}
+	if err == nil {
+		err = m.cfg.Save()
+	}
+	if err != nil {
+		m.form.err = err.Error()
+		return nil
+	}
+	alias := ""
+	for _, p := range patterns {
+		if !strings.ContainsAny(p, "*?!") {
+			alias = p
+			break
+		}
+	}
+	file := m.cfgPath
+	if m.form.host != nil {
+		file = m.form.host.File.Path
+	}
+	m.form = nil
+	m.focus = focusSidebar
+	m.filter.SetValue("")
+	if err := m.reload(alias); err != nil {
+		return m.setStatus(err.Error(), true)
+	}
+	return m.setStatus("saved to "+file, false)
+}
+
+func (m *Model) askDelete(h *sshconfig.Host) {
+	if h == nil {
+		return
+	}
+	alias := h.Alias()
+	m.confirm = &confirm{
+		msg: fmt.Sprintf("Delete %q from %s? (y/N)", alias, h.File.Path),
+		action: func(m *Model) tea.Cmd {
+			if err := m.cfg.Delete(h); err != nil {
+				return m.setStatus(err.Error(), true)
+			}
+			if err := m.cfg.Save(); err != nil {
+				return m.setStatus(err.Error(), true)
+			}
+			if err := m.reload(""); err != nil {
+				return m.setStatus(err.Error(), true)
+			}
+			return m.setStatus(alias+" deleted", false)
+		},
+	}
+}
+
+// ---- update ---------------------------------------------------------------
+
+// Update implements tea.Model.
+func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w, m.h = msg.Width, msg.Height
+		m.resizeAll()
+		return m, nil
+	case outputMsg:
+		return m, waitOutput(m.notify)
+	case clearStatusMsg:
+		if msg.seq == m.statusSeq {
+			m.status = ""
+		}
+		return m, nil
+	case tea.KeyMsg:
+		return m, m.keepScroll(m.handleKey(msg))
+	case tea.MouseMsg:
+		return m, m.keepScroll(m.handleMouse(msg))
+	}
+	return m, nil
+}
+
+// keepScroll ends scroll mode once the user leaves the session it was
+// browsing (another tab, the sidebar, the editor, ...).
+func (m *Model) keepScroll(cmd tea.Cmd) tea.Cmd {
+	if m.scrolling && (m.focus != focusTerm || m.activeSession() != m.scrollSess) {
+		m.scrolling = false
+	}
+	if m.scrolling {
+		m.scrollSess = m.activeSession()
+	}
+	return cmd
+}
+
+func (m *Model) handleKey(k tea.KeyMsg) tea.Cmd {
+	if m.confirm != nil {
+		c := m.confirm
+		m.confirm = nil
+		if s := k.String(); s == "y" || s == "Y" {
+			return c.action(m)
+		}
+		return nil
+	}
+	if m.showHelp {
+		m.showHelp = false
+		return nil
+	}
+	switch m.focus {
+	case focusForm:
+		res, cmd := m.form.update(k)
+		switch res {
+		case formCancel:
+			m.form = nil
+			m.focus = m.prevFocus
+		case formSave:
+			return m.saveForm()
+		}
+		return cmd
+	case focusTerm:
+		return m.handleTermKey(k)
+	default:
+		return m.handleSidebarKey(k)
+	}
+}
+
+// globalTabKeys handles the tab shortcuts shared by every focus area.
+// alt+N selects tab N, alt+[ / alt+] move between tabs.
+func (m *Model) globalTabKeys(k tea.KeyMsg) bool {
+	if !k.Alt || k.Type != tea.KeyRunes || len(k.Runes) != 1 {
+		return false
+	}
+	switch r := k.Runes[0]; {
+	case r >= '1' && r <= '9':
+		m.selectTab(int(r - '1'))
+		if len(m.sessions) > 0 {
+			m.focus = focusTerm
+		}
+	case r == '[':
+		m.moveTab(-1)
+	case r == ']':
+		m.moveTab(1)
+	case r == 's':
+		m.toggleFocus()
+	default:
+		return false
+	}
+	return true
+}
+
+func (m *Model) toggleFocus() {
+	if m.focus == focusTerm {
+		m.focus = focusSidebar
+		if !m.showSidebar {
+			m.showSidebar = true
+			m.resizeAll()
+		}
+	} else if len(m.sessions) > 0 {
+		m.focus = focusTerm
+	}
+}
+
+func (m *Model) handleTermKey(k tea.KeyMsg) tea.Cmd {
+	if m.scrolling {
+		return m.handleScrollKey(k)
+	}
+	if m.prefix {
+		m.prefix = false
+		switch key := k.String(); key {
+		case PrefixKey:
+			if s := m.activeSession(); s != nil {
+				s.Write([]byte{0x07})
+			}
+		case "s", "tab", "esc":
+			m.toggleFocus()
+		case "n", "l", "right":
+			m.moveTab(1)
+		case "p", "h", "left":
+			m.moveTab(-1)
+		case "[", "u", "pgup":
+			if s := m.activeSession(); s != nil {
+				if s.AltScreen() {
+					return m.setStatus("no history while a full-screen program is running", true)
+				}
+				m.scrolling = true
+				m.scrollSess = s
+				if key != "[" {
+					_, rows := m.termSize()
+					s.ScrollBy(rows - 1)
+				}
+			}
+		case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+			m.selectTab(int(key[0] - '1'))
+		case "x", "w":
+			m.closeActive()
+		case "r":
+			if s := m.activeSession(); s != nil {
+				if err := s.Restart(); err != nil {
+					return m.setStatus(err.Error(), true)
+				}
+			}
+		case "c":
+			if s := m.activeSession(); s != nil {
+				return m.connect(m.hostByAlias(s.Alias))
+			}
+		case "b", "z":
+			m.showSidebar = !m.showSidebar
+			m.resizeAll()
+		case "e":
+			if s := m.activeSession(); s != nil {
+				if h := m.hostByAlias(s.Alias); h != nil {
+					m.openForm(h)
+				}
+			}
+		case "?":
+			m.showHelp = true
+		case "q":
+			return m.quit()
+		}
+		return nil
+	}
+	if k.String() == PrefixKey {
+		m.prefix = true
+		return nil
+	}
+	if m.globalTabKeys(k) {
+		return nil
+	}
+	s := m.activeSession()
+	if s == nil {
+		m.focus = focusSidebar
+		return nil
+	}
+	if dead, _ := s.Exited(); dead {
+		switch k.String() {
+		case "enter", "r":
+			if err := s.Restart(); err != nil {
+				return m.setStatus(err.Error(), true)
+			}
+		case "x", "q":
+			m.closeActive()
+		}
+		return nil
+	}
+	modes := s.Modes()
+	if b := keyBytes(k, modes.AppCursor, modes.BracketedPaste); len(b) > 0 {
+		s.Write(b)
+	}
+	return nil
+}
+
+// handleScrollKey drives scroll mode (ctrl+g [), modelled on tmux copy mode.
+func (m *Model) handleScrollKey(k tea.KeyMsg) tea.Cmd {
+	s := m.activeSession()
+	if s == nil {
+		m.scrolling = false
+		return nil
+	}
+	_, rows := m.termSize()
+	switch k.String() {
+	case "up", "k", "ctrl+p", "ctrl+y":
+		s.ScrollBy(1)
+	case "down", "j", "ctrl+n", "ctrl+e":
+		s.ScrollBy(-1)
+	case "pgup", "ctrl+b", "b":
+		s.ScrollBy(rows - 1)
+	case "pgdown", "ctrl+f", "f", " ":
+		s.ScrollBy(-(rows - 1))
+	case "ctrl+u", "u":
+		s.ScrollBy(rows / 2)
+	case "ctrl+d", "d":
+		s.ScrollBy(-rows / 2)
+	case "home", "g":
+		s.ScrollToTop()
+	case "end", "G":
+		s.ScrollReset()
+	case "q", "esc", "enter", "ctrl+c", PrefixKey:
+		s.ScrollReset()
+		m.scrolling = false
+	}
+	return nil
+}
+
+func (m *Model) handleSidebarKey(k tea.KeyMsg) tea.Cmd {
+	// Fast typing can deliver several runes in one event ("/web"): handle
+	// them one by one so commands and filter text both work.
+	if k.Type == tea.KeyRunes && len(k.Runes) > 1 && !k.Paste && !m.filtering {
+		var cmds []tea.Cmd
+		for _, r := range k.Runes {
+			cmds = append(cmds, m.handleKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}, Alt: k.Alt}))
+			if m.focus != focusSidebar {
+				break
+			}
+		}
+		return tea.Batch(cmds...)
+	}
+	if m.filtering {
+		switch k.String() {
+		case "esc":
+			m.filtering = false
+			m.filter.Blur()
+			m.filter.SetValue("")
+			m.applyFilter()
+			return nil
+		case "enter":
+			m.filtering = false
+			m.filter.Blur()
+			if len(m.visible) == 1 {
+				return m.switchOrConnect(m.selectedHost())
+			}
+			return nil
+		case "up", "ctrl+p":
+			m.cursor = max(m.cursor-1, 0)
+			return nil
+		case "down", "ctrl+n":
+			m.cursor = min(m.cursor+1, max(len(m.visible)-1, 0))
+			return nil
+		}
+		var cmd tea.Cmd
+		m.filter, cmd = m.filter.Update(k)
+		m.cursor = 0
+		m.applyFilter()
+		return cmd
+	}
+	if m.globalTabKeys(k) {
+		return nil
+	}
+	switch key := k.String(); key {
+	case "up", "k":
+		m.cursor = max(m.cursor-1, 0)
+	case "down", "j":
+		m.cursor = min(m.cursor+1, max(len(m.visible)-1, 0))
+	case "home", "g":
+		m.cursor = 0
+	case "end", "G":
+		m.cursor = max(len(m.visible)-1, 0)
+	case "pgup":
+		m.cursor = max(m.cursor-10, 0)
+	case "pgdown":
+		m.cursor = min(m.cursor+10, max(len(m.visible)-1, 0))
+	case "/":
+		m.filtering = true
+		return m.filter.Focus()
+	case "enter":
+		return m.switchOrConnect(m.selectedHost())
+	case "c":
+		return m.connect(m.selectedHost())
+	case "e":
+		if h := m.selectedHost(); h != nil {
+			m.openForm(h)
+		}
+	case "n", "a":
+		m.openForm(nil)
+	case "d", "delete":
+		m.askDelete(m.selectedHost())
+	case "r":
+		if err := m.reload(""); err != nil {
+			return m.setStatus(err.Error(), true)
+		}
+		return m.setStatus("config reloaded", false)
+	case "esc":
+		if m.filter.Value() != "" {
+			m.filter.SetValue("")
+			m.applyFilter()
+		} else {
+			m.toggleFocus()
+		}
+	case "tab", PrefixKey:
+		m.toggleFocus()
+	case "[":
+		m.moveTab(-1)
+	case "]":
+		m.moveTab(1)
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		m.selectTab(int(key[0] - '1'))
+		if len(m.sessions) > 0 {
+			m.focus = focusTerm
+		}
+	case "x":
+		m.closeActive()
+	case "?":
+		m.showHelp = true
+	case "q", "ctrl+c":
+		return m.quit()
+	}
+	return nil
+}
