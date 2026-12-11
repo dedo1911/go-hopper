@@ -31,6 +31,35 @@ archives:
     files:
       - README.md
 
+homebrew_casks:
+  - name: hopper
+    binaries: [hopper]
+    homepage: https://github.com/dedo1911/go-hopper
+    description: Terminal UI to hop between servers over SSH, with tabs and an ssh_config editor
+    # The tap lives in this same repository (Casks/), so the release job can
+    # publish it with its own GITHUB_TOKEN:
+    #   brew tap dedo1911/go-hopper https://github.com/dedo1911/go-hopper
+    #   brew install hopper
+    repository:
+      owner: dedo1911
+      name: go-hopper
+      branch: main
+      token: "{{ .Env.GITHUB_TOKEN }}"
+    directory: Casks
+    commit_author:
+      name: github-actions[bot]
+      email: 41898282+github-actions[bot]@users.noreply.github.com
+    commit_msg_template: "chore(brew): update hopper cask to {{ .Tag }} [skip ci]"
+    skip_upload: auto
+    hooks:
+      post:
+        # The binaries are not signed/notarized: without this macOS refuses to
+        # run a binary downloaded by Homebrew.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/hopper"]
+          end
+
 checksum:
   name_template: checksums.txt
 

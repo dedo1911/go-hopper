@@ -70,6 +70,10 @@ type Session struct {
 	closed  bool
 	notify  chan<- int
 
+	tail     []byte         // recent plain-text output, see appendTail
+	hk       *HostKeyChange // parsed from tail once ssh has exited
+	hkParsed bool
+
 	ptmx atomic.Pointer[ptyBox] // current pty, nil when ssh is not running
 }
 
@@ -160,6 +164,7 @@ func (s *Session) start() error {
 	s.mu.Lock()
 	s.cmd = cmd
 	s.exited, s.exitErr = false, nil
+	s.tail, s.hk, s.hkParsed = nil, nil, false
 	s.mu.Unlock()
 	s.ptmx.Store(box)
 	go s.readLoop(cmd, box)
@@ -184,6 +189,7 @@ func (s *Session) readLoop(cmd *exec.Cmd, box *ptyBox) {
 		if n > 0 {
 			s.mu.Lock()
 			_, _ = s.emu.Write(buf[:n])
+			s.appendTail(buf[:n])
 			s.mu.Unlock()
 			s.ping()
 		}

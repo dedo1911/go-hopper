@@ -164,6 +164,7 @@ func helpLines() []string {
 		k("x", "close the tab"),
 		k("r", "reconnect"),
 		k("e", "edit the tab's host"),
+		k("k", "closed tab, host key changed: remove the old key and reconnect"),
 		k("b", "show/hide the sidebar"),
 		k("q", "quit"),
 		k(PrefixKey, "send "+PrefixKey+" to the server"),
@@ -296,6 +297,10 @@ func (m *Model) View() string {
 		content := strings.Split(s.Render(cols, rows, m.focus == focusTerm && !m.prefix && !m.scrolling), "\n")
 		if dead, why := s.Exited(); dead {
 			msg := styleErr.Render(" ✗ "+why+" ") + styleDim.Render("— enter reconnect · x close ")
+			if hc := s.HostKeyChange(); hc != nil {
+				msg = styleErr.Render(" ✗ host key for "+hc.Host+" changed ") +
+					styleDim.Render("— ") + styleKey.Render("k") + styleDim.Render(" trust new key & reconnect · enter retry · x close ")
+			}
 			if len(content) > 0 {
 				content[len(content)-1] = msg
 			}

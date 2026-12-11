@@ -50,6 +50,13 @@ Download the archive for your system from the
 (Linux, macOS and Windows, amd64 and arm64), extract it and put `hopper`
 somewhere on your `$PATH`.
 
+With Homebrew (macOS):
+
+```bash
+brew tap dedo1911/go-hopper https://github.com/dedo1911/go-hopper
+brew install hopper
+```
+
 With Go:
 
 ```bash
@@ -58,8 +65,9 @@ go install github.com/dedo1911/go-hopper@latest   # installs as go-hopper
 
 hopper runs the `ssh` client it finds on your `PATH`: OpenSSH on Linux and
 macOS, and the built-in OpenSSH client on Windows 10/11 (`ssh.exe`, with its
-config in `%USERPROFILE%\.ssh\config`). On macOS you may need to clear the
-quarantine flag of the downloaded binary: `xattr -d com.apple.quarantine hopper`.
+config in `%USERPROFILE%\.ssh\config`). If you download the macOS binary
+by hand, clear its quarantine flag first: `xattr -d com.apple.quarantine hopper`
+(Homebrew does this for you).
 
 ## Usage
 
@@ -90,6 +98,7 @@ from a terminal, press the prefix **`ctrl+g`** and then a key.
 | `x`                      | close the tab                 |
 | `r`                      | reconnect                     |
 | `e`                      | edit the tab's host           |
+| `k`                      | host key changed: trust the new key and reconnect |
 | `b`                      | show / hide the sidebar       |
 | `?`                      | help                          |
 | `q`                      | quit                          |
@@ -128,6 +137,16 @@ are written exactly as typed, so `ProxyCommand ssh -W %h:%p bastion` stays as is
 `alt` shortcuts need your terminal to send Option/Alt as Meta (iTerm2: *Profiles
 → Keys → Left Option key: Esc+*; Ghostty: `macos-option-as-alt = true`). The
 `ctrl+g` prefix always works.
+
+### Changed host keys
+
+When ssh refuses to connect because the server's host key changed
+("REMOTE HOST IDENTIFICATION HAS CHANGED"), the closed tab offers **`k`**: after
+showing you the new key's fingerprint and asking for confirmation, hopper runs
+`ssh-keygen -R <host>` on the known_hosts file ssh reported (a copy is kept as
+`known_hosts.old`) and reconnects. Only accept it if you know why the key
+changed (server reinstalled, new IP, ...): this warning is what protects you
+from man-in-the-middle attacks.
 
 ### Mouse
 

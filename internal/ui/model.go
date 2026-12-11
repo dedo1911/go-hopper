@@ -333,6 +333,30 @@ func (m *Model) saveForm() tea.Cmd {
 	return m.setStatus("saved to "+file, false)
 }
 
+// confirmHostKey asks before trusting a changed host key: the old key is
+// removed from known_hosts and the session reconnects, after which ssh
+// records the new key as for a first connection (depending on
+// StrictHostKeyChecking it may ask to confirm it).
+func (m *Model) confirmHostKey(s *term.Session, hc *term.HostKeyChange) {
+	key := "the new key"
+	if hc.Fingerprint != "" {
+		key = strings.TrimSpace(hc.KeyType + " " + hc.Fingerprint)
+	}
+	m.confirm = &confirm{
+		msg: fmt.Sprintf("Trust %s? Removes the old key for %s from %s:%d and reconnects (y/N)",
+			key, hc.Host, hc.File, hc.Line),
+		action: func(m *Model) tea.Cmd {
+			if err := hc.RemoveOldKey(); err != nil {
+				return m.setStatus(err.Error(), true)
+			}
+			if err := s.Restart(); err != nil {
+				return m.setStatus(err.Error(), true)
+			}
+			return m.setStatus("old key removed (backup: "+hc.File+".old), reconnecting", false)
+		},
+	}
+}
+
 func (m *Model) askDelete(h *sshconfig.Host) {
 	if h == nil {
 		return
@@ -510,6 +534,12 @@ func (m *Model) handleTermKey(k tea.KeyMsg) tea.Cmd {
 					m.openForm(h)
 				}
 			}
+		case "k":
+			if s := m.activeSession(); s != nil {
+				if hc := s.HostKeyChange(); hc != nil {
+					m.confirmHostKey(s, hc)
+				}
+			}
 		case "?":
 			m.showHelp = true
 		case "q":
@@ -537,6 +567,10 @@ func (m *Model) handleTermKey(k tea.KeyMsg) tea.Cmd {
 			}
 		case "x", "q":
 			m.closeActive()
+		case "k":
+			if hc := s.HostKeyChange(); hc != nil {
+				m.confirmHostKey(s, hc)
+			}
 		}
 		return nil
 	}
