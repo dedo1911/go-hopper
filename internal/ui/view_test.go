@@ -132,3 +132,21 @@ func TestFormEditSaves(t *testing.T) {
 		t.Fatal("duplicate alias accepted")
 	}
 }
+
+// Without pseudo-terminals (Windows Server 2016) connecting must not open a
+// tab, and the TUI must resume with the result.
+func TestConnectWithoutTabs(t *testing.T) {
+	m, _ := testModel(t)
+	m.noTabs = true
+	if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter}); cmd == nil {
+		t.Fatal("enter did nothing")
+	}
+	if len(m.sessions) != 0 || m.focus != focusSidebar {
+		t.Fatalf("a tab was opened: %d sessions, focus %v", len(m.sessions), m.focus)
+	}
+	m.Update(fullScreenDoneMsg{alias: "web1"})
+	if m.status != "web1: connection closed" || m.statusErr {
+		t.Errorf("status %q (error %v)", m.status, m.statusErr)
+	}
+	checkSize(t, "after full screen", m)
+}

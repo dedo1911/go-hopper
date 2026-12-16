@@ -13,3 +13,6 @@ import (
 func setCtty(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
 }
+
+// TabsSupported reports whether ssh can run in a pseudo-terminal.
+func TabsSupported() bool { return true }

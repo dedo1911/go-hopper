@@ -9,8 +9,6 @@ package term
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
@@ -80,6 +78,9 @@ type Session struct {
 // New starts "ssh <alias>" in a pty. Every output chunk sends s.ID to notify
 // (non-blocking), so the UI knows when to redraw.
 func New(id int, alias, confPath string, cols, rows int, notify chan<- int) (*Session, error) {
+	if !TabsSupported() {
+		return nil, ErrNoPTY
+	}
 	s := &Session{ID: id, Alias: alias, notify: notify, ConfPath: confPath}
 	s.cols, s.rows = max(cols, 2), max(rows, 2)
 	s.emu = s.newEmulator(s.cols, s.rows)
@@ -139,14 +140,19 @@ func (s *Session) drain(emu *vt.Emulator) {
 	}
 }
 
-func (s *Session) start() error {
+func sshCommand(alias, confPath string) *exec.Cmd {
 	args := []string{}
-	if s.ConfPath != "" {
-		args = append(args, "-F", s.ConfPath)
+	if confPath != "" {
+		args = append(args, "-F", confPath)
 	}
-	args = append(args, s.Alias)
+	args = append(args, alias)
 	cmd := exec.Command("ssh", args...)
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
+	return cmd
+}
+
+func (s *Session) start() error {
+	cmd := sshCommand(s.Alias, s.ConfPath)
 	s.mu.Lock()
 	cols, rows := s.cols, s.rows
 	s.mu.Unlock()
@@ -245,15 +251,7 @@ func (s *Session) Exited() (bool, string) {
 	if !s.exited {
 		return false, ""
 	}
-	var ee *exec.ExitError
-	switch {
-	case s.exitErr == nil:
-		return true, "connection closed"
-	case errors.As(s.exitErr, &ee):
-		return true, fmt.Sprintf("ssh exited with code %d", ee.ExitCode())
-	default:
-		return true, s.exitErr.Error()
-	}
+	return true, ExitText(s.exitErr)
 }
 
 // Restart reconnects an exited session in the same tab. The previous output

@@ -73,6 +73,12 @@ config in `%USERPROFILE%\.ssh\config`). If you download the macOS binary
 by hand, clear its quarantine flag first: `xattr -d com.apple.quarantine hopper`
 (Homebrew does this for you).
 
+Tabs need Windows 10 1809 / Windows Server 2019 or later. On older versions,
+such as Windows Server 2016, hopper opens one connection at a time on the whole
+console and comes back to the server list when it ends. These versions do not
+include `ssh.exe`: install [Win32-OpenSSH](https://github.com/PowerShell/Win32-OpenSSH/releases)
+and make sure it is on your `PATH`.
+
 ## Usage
 
 ```bash

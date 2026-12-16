@@ -31,6 +31,12 @@ const PrefixKey = "ctrl+g"
 type outputMsg struct{}
 type clearStatusMsg struct{ seq int }
 
+// fullScreenDoneMsg reports the end of an ssh run outside of the tabs.
+type fullScreenDoneMsg struct {
+	alias string
+	err   error
+}
+
 type confirm struct {
 	msg    string
 	action func(m *Model) tea.Cmd
@@ -51,6 +57,7 @@ type Model struct {
 	cursor    int
 	offset    int
 
+	noTabs   bool // no pseudo-terminals here: run ssh full screen instead
 	sessions []*term.Session
 	active   int
 	nextID   int
@@ -84,6 +91,7 @@ type Model struct {
 func New(cfgPath string, custom, mouse bool) (*Model, error) {
 	m := &Model{
 		mouse:       mouse,
+		noTabs:      !term.TabsSupported(),
 		cfgPath:     cfgPath,
 		notify:      make(chan int, 1),
 		showSidebar: true,
@@ -291,6 +299,12 @@ func (m *Model) connect(h *sshconfig.Host) tea.Cmd {
 	if ok, why := m.connectable(h); !ok {
 		return m.setStatus(why, false)
 	}
+	if m.noTabs {
+		alias := h.Alias()
+		return tea.Exec(term.NewFullScreen(alias, m.sshF), func(err error) tea.Msg {
+			return fullScreenDoneMsg{alias, err}
+		})
+	}
 	cols, rows := m.termSize()
 	m.nextID++
 	s, err := term.New(m.nextID, h.Alias(), m.sshF, cols, rows, m.notify)
@@ -477,6 +491,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case outputMsg:
 		return m, waitOutput(m.notify)
+	case fullScreenDoneMsg:
+		cmd := m.setStatus(msg.alias+": "+term.ExitText(msg.err), msg.err != nil)
+		if m.mouse {
+			// Bubble Tea turns the mouse off for ssh, but not back on.
+			cmd = tea.Batch(cmd, tea.EnableMouseCellMotion)
+		}
+		return m, cmd
 	case clearStatusMsg:
 		if msg.seq == m.statusSeq {
 			m.status = ""
